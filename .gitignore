@@ -1,0 +1,96 @@
+# ==========================================
+# INSTA IQ - SECURITY & SECRETS
+# ==========================================
+
+# Environment variables
+.env
+.env.*
+!.env.example
+
+# Credentials and secrets
+credentials.json
+service-account.json
+secrets/
+*.secret
+*.pem
+*.key
+*.p12
+*.pfx
+
+# API keys and private configuration
+secrets.yaml
+config/secrets.dart
+dart_defines.json
+!dart_defines.example.json
+
+# Supabase private configuration
+supabase/.env
+supabase/.temp/
+
+# Android signing credentials
+android/key.properties
+*.jks
+*.keystore
+
+# ==========================================
+# MISCELLANEOUS
+# ==========================================
+
+*.class
+*.log
+*.pyc
+*.swp
+.DS_Store
+.atom/
+.build/
+.buildlog/
+.history
+.svn/
+.swiftpm/
+migrate_working_dir/
+
+# ==========================================
+# INTELLIJ / ANDROID STUDIO
+# ==========================================
+
+*.iml
+*.ipr
+*.iws
+.idea/
+
+# VS Code
+# Keep your existing VS Code configurations if needed.
+#.vscode/
+
+# ==========================================
+# FLUTTER / DART / PUB
+# ==========================================
+
+**/doc/api/
+**/ios/Flutter/.last_build_id
+.dart_tool/
+.flutter-plugins-dependencies
+.pub-cache/
+.pub/
+/build/
+/coverage/
+
+# ==========================================
+# SYMBOLICATION
+# ==========================================
+
+app.*.symbols
+
+# ==========================================
+# OBFUSCATION
+# ==========================================
+
+app.*.map.json
+
+# ==========================================
+# ANDROID BUILD ARTIFACTS
+# ==========================================
+
+/android/app/debug
+/android/app/profile
+/android/app/release

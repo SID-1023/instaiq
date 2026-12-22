@@ -1,0 +1,6 @@
+{
+  "SUPABASE_URL": "https://your-project.supabase.co",
+  "SUPABASE_ANON_KEY": "your-supabase-publishable-key",
+  "META_APP_ID": "your-meta-app-id",
+  "META_CONFIG_ID": "your-meta-config-id"
+}
