@@ -31,6 +31,7 @@ class DashboardScreen extends StatefulWidget {
 
 class _DashboardScreenState extends State<DashboardScreen> {
   int? _expandedIndex = 0;
+  bool _showAllInPulse = false;
 
   String _formatHeroNumber(num value) {
     final intVal = value.round();
@@ -62,6 +63,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
         final insights = auth.liveInsights.value;
         final summary = LiveInsightsData.summary(insights);
         final media = LiveInsightsData.media(insights);
+        final warning = insights?['insights_warning']?.toString();
         final liveDiagnostics = LiveInsightsData.diagnostics(insights, account);
         final topDiagnostic = connected
             ? (liveDiagnostics.isEmpty ? null : liveDiagnostics.first)
@@ -86,9 +88,19 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ? LiveInsightsData.formatCount(account['followers_count'])
             : '12.4K';
 
-        final topMedia = media.take(5).toList();
+        // Sort by highest views so top videos always appear first
+        final sortedMedia = [...media]
+          ..sort(
+            (a, b) => LiveInsightsData.number(
+              b['views'],
+            ).compareTo(LiveInsightsData.number(a['views'])),
+          );
+        final visibleMedia = _showAllInPulse
+            ? sortedMedia
+            : sortedMedia.take(5).toList();
+
         final List<ReelPerformance> leaderboard = connected
-            ? topMedia
+            ? visibleMedia
                   .asMap()
                   .entries
                   .map(
@@ -124,6 +136,26 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     error: auth.lastError.value,
                   ),
                 ),
+                if (connected &&
+                    warning != null &&
+                    warning.isNotEmpty &&
+                    totalViewsNum == 0)
+                  Container(
+                    margin: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: kEditorialSurface,
+                      border: Border.all(color: kEditorialAmber, width: 1),
+                    ),
+                    child: Text(
+                      'META API NOTE: $warning',
+                      style: const TextStyle(
+                        color: kEditorialAmber,
+                        fontSize: 11,
+                        height: 1.4,
+                      ),
+                    ),
+                  ),
                 // Full-bleed Hero Block
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 18, 16, 18),
@@ -296,26 +328,48 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      const Text(
-                        'REELS LEADERBOARD (TAP ROW)',
-                        style: TextStyle(
+                      Text(
+                        connected
+                            ? 'TOP VIDEOS (${leaderboard.length}/${sortedMedia.length})'
+                            : 'REELS LEADERBOARD (TAP ROW)',
+                        style: const TextStyle(
                           color: kEditorialText,
                           fontSize: 11,
                           fontWeight: FontWeight.w800,
                           letterSpacing: 1.2,
                         ),
                       ),
-                      GestureDetector(
-                        onTap: widget.onOpenReels,
-                        child: const Text(
-                          'VIEWS vs REACH  ·  ALL →',
-                          style: TextStyle(
-                            color: kEditorialMuted,
-                            fontSize: 10.5,
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: 0.8,
+                      Row(
+                        children: [
+                          if (connected && sortedMedia.length > 5)
+                            GestureDetector(
+                              onTap: () => setState(() {
+                                _showAllInPulse = !_showAllInPulse;
+                              }),
+                              child: Text(
+                                _showAllInPulse ? 'TOP 5' : 'SHOW ALL',
+                                style: const TextStyle(
+                                  color: kEditorialAmber,
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w800,
+                                  letterSpacing: 0.8,
+                                ),
+                              ),
+                            ),
+                          const SizedBox(width: 12),
+                          GestureDetector(
+                            onTap: widget.onOpenReels,
+                            child: const Text(
+                              '02 REELS →',
+                              style: TextStyle(
+                                color: kEditorialMuted,
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: 0.8,
+                              ),
+                            ),
                           ),
-                        ),
+                        ],
                       ),
                     ],
                   ),
@@ -332,8 +386,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   ...leaderboard.asMap().entries.map((entry) {
                     final idx = entry.key;
                     final reel = entry.value;
-                    final rawItem = connected && idx < topMedia.length
-                        ? topMedia[idx]
+                    final rawItem = connected && idx < visibleMedia.length
+                        ? visibleMedia[idx]
                         : null;
                     final permalink =
                         (rawItem?['permalink'] ?? rawItem?['media_url'] ?? '')
@@ -440,9 +494,6 @@ class EditorialLeaderboardRow extends StatelessWidget {
     final reachRatio = reel.views > 0
         ? (reel.reach / reel.views).clamp(0.0, 1.0) * viewsRatio
         : 0.0;
-    final watchPart = reel.avgWatchSec > 0
-        ? ' · Watch ${reel.avgWatchSec.toStringAsFixed(1)}s'
-        : '';
     final retentionPct = reel.hookHoldRate > 0
         ? '${(reel.hookHoldRate * 100).round()}%'
         : (reel.avgWatchSec > 0
@@ -491,10 +542,10 @@ class EditorialLeaderboardRow extends StatelessWidget {
                       ),
                       const SizedBox(width: 10),
                       Text(
-                        LiveInsightsData.formatCount(reel.views),
+                        '${LiveInsightsData.formatCount(reel.views)} views',
                         style: const TextStyle(
                           color: kEditorialText,
-                          fontSize: 14,
+                          fontSize: 13,
                           fontWeight: FontWeight.w800,
                         ),
                       ),
@@ -535,14 +586,19 @@ class EditorialLeaderboardRow extends StatelessWidget {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text(
-                        'Reach ${LiveInsightsData.formatCount(reel.reach)}$watchPart',
-                        style: const TextStyle(
-                          color: kEditorialMuted,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w500,
+                      Expanded(
+                        child: Text(
+                          'Reach ${LiveInsightsData.formatCount(reel.reach)} · ${LiveInsightsData.formatCount(reel.likes)} likes · ${LiveInsightsData.formatCount(reel.shares)} shares',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: kEditorialMuted,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w500,
+                          ),
                         ),
                       ),
+                      const SizedBox(width: 8),
                       Text(
                         '${reel.saves} saves  ${isExpanded ? '▲' : '▼'}',
                         style: const TextStyle(
@@ -597,6 +653,12 @@ class EditorialLeaderboardRow extends StatelessWidget {
                           child: _AccordionStat(
                             label: 'SHARES',
                             value: LiveInsightsData.formatCount(reel.shares),
+                          ),
+                        ),
+                        Expanded(
+                          child: _AccordionStat(
+                            label: 'COMMENTS',
+                            value: LiveInsightsData.formatCount(reel.comments),
                           ),
                         ),
                       ],

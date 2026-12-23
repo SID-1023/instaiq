@@ -35,52 +35,71 @@ async function queryInsightsNode(
   nodeId: string,
   metricList: string,
   accessToken: string,
-): Promise<InsightMetric[]> {
+): Promise<{ data: InsightMetric[]; error?: string }> {
   const url = new URL(`https://graph.facebook.com/v27.0/${nodeId}/insights`);
   url.searchParams.set("metric", metricList);
   url.searchParams.set("access_token", accessToken);
   const res = await fetch(url.toString());
   const json = await res.json();
   if (res.ok && Array.isArray(json.data)) {
-    return json.data as InsightMetric[];
+    return { data: json.data as InsightMetric[] };
   }
-  return [];
+  const errMsg =
+    json?.error?.message ?? `Insights request failed (${res.status})`;
+  return { data: [], error: errMsg };
 }
 
 async function fetchMediaInsights(
   mediaId: string,
   isReel: boolean,
   accessToken: string,
-): Promise<Record<string, number>> {
+): Promise<{ metrics: Record<string, number>; warning?: string }> {
   const fullList = isReel
-    ? "views,reach,saved,shares,total_interactions,ig_reels_avg_watch_time,ig_reels_video_view_total_time"
-    : "views,reach,saved,shares,total_interactions";
+    ? "views,reach,likes,comments,saved,shares,total_interactions,ig_reels_avg_watch_time,ig_reels_video_view_total_time"
+    : "views,reach,likes,comments,saved,shares,total_interactions";
 
-  let data = await queryInsightsNode(mediaId, fullList, accessToken);
+  const primary = await queryInsightsNode(mediaId, fullList, accessToken);
+  let data = primary.data;
+  let warning: string | undefined;
 
-  // If Meta rejects a Reel-only metric on a specific item, retry core metrics individually
+  // If Meta rejects any single metric in the batch, query core metrics individually
   if (data.length === 0) {
-    const coreMetrics = ["views", "reach", "saved", "shares", "total_interactions"];
+    const coreMetrics = [
+      "views",
+      "reach",
+      "likes",
+      "comments",
+      "saved",
+      "shares",
+      "total_interactions",
+    ];
     if (isReel) coreMetrics.push("ig_reels_avg_watch_time");
+
     const results = await Promise.all(
       coreMetrics.map((m) => queryInsightsNode(mediaId, m, accessToken)),
     );
-    data = results.flat();
+    data = results.flatMap((r) => r.data);
+    if (data.length === 0) {
+      warning = primary.error ?? results.find((r) => r.error)?.error;
+    }
   }
 
   return {
-    views: extractMetricValue(data, "views"),
-    reach: extractMetricValue(data, "reach"),
-    likes: extractMetricValue(data, "likes"),
-    comments: extractMetricValue(data, "comments"),
-    saved: extractMetricValue(data, "saved"),
-    shares: extractMetricValue(data, "shares"),
-    total_interactions: extractMetricValue(data, "total_interactions"),
-    avg_watch_time_ms: extractMetricValue(data, "ig_reels_avg_watch_time"),
-    total_watch_time_ms: extractMetricValue(
-      data,
-      "ig_reels_video_view_total_time",
-    ),
+    metrics: {
+      views: extractMetricValue(data, "views"),
+      reach: extractMetricValue(data, "reach"),
+      likes: extractMetricValue(data, "likes"),
+      comments: extractMetricValue(data, "comments"),
+      saved: extractMetricValue(data, "saved"),
+      shares: extractMetricValue(data, "shares"),
+      total_interactions: extractMetricValue(data, "total_interactions"),
+      avg_watch_time_ms: extractMetricValue(data, "ig_reels_avg_watch_time"),
+      total_watch_time_ms: extractMetricValue(
+        data,
+        "ig_reels_video_view_total_time",
+      ),
+    },
+    warning,
   };
 }
 
@@ -196,72 +215,99 @@ Deno.serve(async (req: Request) => {
         .eq("user_id", user.id);
     }
 
-    // 2. Fetch recent posts & Reels
-    const mediaUrl = new URL(`https://graph.facebook.com/v27.0/${igUserId}/media`);
-    mediaUrl.searchParams.set(
-      "fields",
-      "id,caption,media_type,media_product_type,permalink,thumbnail_url,media_url,timestamp,like_count,comments_count",
-    );
-    mediaUrl.searchParams.set("limit", "25");
-    mediaUrl.searchParams.set("access_token", accessToken);
+    // 2. Fetch up to 50 recent posts & Reels across pages
+    const rawMedia: Array<Record<string, unknown>> = [];
+    let nextUrl: string | null = (() => {
+      const u = new URL(`https://graph.facebook.com/v27.0/${igUserId}/media`);
+      u.searchParams.set(
+        "fields",
+        "id,caption,media_type,media_product_type,permalink,thumbnail_url,media_url,timestamp,like_count,comments_count",
+      );
+      u.searchParams.set("limit", "25");
+      u.searchParams.set("access_token", accessToken);
+      return u.toString();
+    })();
 
-    const mediaRes = await fetch(mediaUrl.toString());
-    const mediaJson = await mediaRes.json();
-    const rawMedia: Array<Record<string, unknown>> = Array.isArray(mediaJson.data)
-      ? mediaJson.data
-      : [];
+    while (nextUrl && rawMedia.length < 50) {
+      const mediaRes = await fetch(nextUrl);
+      const mediaJson = await mediaRes.json();
+      if (!mediaRes.ok || !Array.isArray(mediaJson.data)) break;
+      rawMedia.push(...mediaJson.data);
+      nextUrl =
+        typeof mediaJson?.paging?.next === "string"
+          ? mediaJson.paging.next
+          : null;
+    }
 
-    // 3. Fetch insights for up to 20 recent posts/Reels in parallel
-    const enrichedMedia = await Promise.all(
-      rawMedia.slice(0, 20).map(async (item) => {
-        const id = String(item.id);
-        const productType = String(
-          item.media_product_type ?? item.media_type ?? "",
-        );
-        const isReel = productType === "REELS" || item.media_type === "VIDEO";
-        const insights = await fetchMediaInsights(id, isReel, accessToken);
+    // 3. Fetch insights in batches of 10 so all videos/posts get full metrics
+    const enrichedMedia: Array<Record<string, unknown>> = [];
+    let firstWarning: string | undefined;
 
-        const likes = Number(item.like_count ?? 0) || insights.likes;
-        const comments = Number(item.comments_count ?? 0) || insights.comments;
-        const reach = insights.reach;
-        const views = insights.views > 0 ? insights.views : reach;
-        const interactions =
-          insights.total_interactions > 0
-            ? insights.total_interactions
-            : likes + comments + insights.saved + insights.shares;
+    for (let i = 0; i < rawMedia.length; i += 10) {
+      const batch = rawMedia.slice(i, i + 10);
+      const batchResults = await Promise.all(
+        batch.map(async (item) => {
+          const id = String(item.id);
+          const productType = String(
+            item.media_product_type ?? item.media_type ?? "",
+          );
+          const isReel = productType === "REELS" || item.media_type === "VIDEO";
+          const { metrics: insights, warning } = await fetchMediaInsights(
+            id,
+            isReel,
+            accessToken,
+          );
+          if (!firstWarning && warning) firstWarning = warning;
 
-        const denominator =
-          reach > 0 ? reach : views > 0 ? views : followersCount;
-        const engagementRate =
-          denominator > 0
-            ? Number(((interactions / denominator) * 100).toFixed(2))
-            : 0;
+          const likes = Math.max(
+            Number(item.like_count ?? 0),
+            insights.likes,
+          );
+          const comments = Math.max(
+            Number(item.comments_count ?? 0),
+            insights.comments,
+          );
+          const reach = insights.reach;
+          const views = insights.views > 0 ? insights.views : reach;
+          const interactions =
+            insights.total_interactions > 0
+              ? insights.total_interactions
+              : likes + comments + insights.saved + insights.shares;
 
-        return {
-          id,
-          caption: String(item.caption ?? ""),
-          media_type: String(item.media_type ?? ""),
-          media_product_type: productType,
-          is_reel: isReel,
-          permalink: String(item.permalink ?? ""),
-          thumbnail_url: String(item.thumbnail_url ?? item.media_url ?? ""),
-          media_url: String(item.media_url ?? item.permalink ?? ""),
-          timestamp: String(item.timestamp ?? ""),
-          views,
-          reach,
-          likes,
-          comments,
-          saved: insights.saved,
-          shares: insights.shares,
-          total_interactions: interactions,
-          engagement_rate: engagementRate,
-          avg_watch_time_ms: insights.avg_watch_time_ms,
-          total_watch_time_ms: insights.total_watch_time_ms,
-        };
-      }),
-    );
+          const denominator =
+            reach > 0 ? reach : views > 0 ? views : followersCount;
+          const engagementRate =
+            denominator > 0
+              ? Number(((interactions / denominator) * 100).toFixed(2))
+              : 0;
 
-    // 4. Fetch 28-day account-level insights using compatible metric_type per endpoint
+          return {
+            id,
+            caption: String(item.caption ?? ""),
+            media_type: String(item.media_type ?? ""),
+            media_product_type: productType,
+            is_reel: isReel,
+            permalink: String(item.permalink ?? ""),
+            thumbnail_url: String(item.thumbnail_url ?? item.media_url ?? ""),
+            media_url: String(item.media_url ?? item.permalink ?? ""),
+            timestamp: String(item.timestamp ?? ""),
+            views,
+            reach,
+            likes,
+            comments,
+            saved: insights.saved,
+            shares: insights.shares,
+            total_interactions: interactions,
+            engagement_rate: engagementRate,
+            avg_watch_time_ms: insights.avg_watch_time_ms,
+            total_watch_time_ms: insights.total_watch_time_ms,
+          };
+        }),
+      );
+      enrichedMedia.push(...batchResults);
+    }
+
+    // 4. Fetch 28-day account-level insights
     const nowSec = Math.floor(Date.now() / 1000);
     const twentyEightDaysAgoSec = nowSec - 28 * 24 * 60 * 60;
 
@@ -324,10 +370,16 @@ Deno.serve(async (req: Request) => {
       // Fallback to media sums below
     }
 
-    const mediaTotalViews = enrichedMedia.reduce((s, m) => s + m.views, 0);
-    const mediaTotalReach = enrichedMedia.reduce((s, m) => s + m.reach, 0);
+    const mediaTotalViews = enrichedMedia.reduce(
+      (s, m) => s + Number(m.views ?? 0),
+      0,
+    );
+    const mediaTotalReach = enrichedMedia.reduce(
+      (s, m) => s + Number(m.reach ?? 0),
+      0,
+    );
     const mediaTotalInteractions = enrichedMedia.reduce(
-      (s, m) => s + m.total_interactions,
+      (s, m) => s + Number(m.total_interactions ?? 0),
       0,
     );
 
@@ -342,8 +394,10 @@ Deno.serve(async (req: Request) => {
       enrichedMedia.length > 0
         ? Number(
             (
-              enrichedMedia.reduce((s, m) => s + m.engagement_rate, 0) /
-              enrichedMedia.length
+              enrichedMedia.reduce(
+                (s, m) => s + Number(m.engagement_rate ?? 0),
+                0,
+              ) / enrichedMedia.length
             ).toFixed(2),
           )
         : totalReach > 0
@@ -364,6 +418,7 @@ Deno.serve(async (req: Request) => {
         summary,
         daily_reach: dailyReach,
         media: enrichedMedia,
+        insights_warning: firstWarning ?? null,
         fetched_at: new Date().toISOString(),
       }),
       {
